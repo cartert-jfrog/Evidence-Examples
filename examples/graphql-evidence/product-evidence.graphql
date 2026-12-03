@@ -1,0 +1,35 @@
+# One request: every evidence record for a build AND for the artifact it produced.
+# Variables: $buildId ("<name>/<number>"), $repo, $path, $name (the artifact).
+fragment EvidenceFields on Evidence {
+  name
+  predicateSlug
+  predicateType
+  predicateCategory
+  verified
+  createdAt
+  createdBy
+  signingKey { alias }
+  subject { repositoryKey path name sha256 }
+  predicate
+}
+
+query($buildId: String!, $repo: String!, $path: String!, $name: String!) {
+  build: evidence {
+    searchEvidence(
+      where: { hasSubjectWith: { entityType: "build-version", entityId: $buildId } }
+      first: 100
+    ) {
+      totalCount
+      edges { node { ...EvidenceFields } }
+    }
+  }
+  artifact: evidence {
+    searchEvidence(
+      where: { hasSubjectWith: { repositoryKey: $repo, path: $path, name: $name } }
+      first: 100
+    ) {
+      totalCount
+      edges { node { ...EvidenceFields } }
+    }
+  }
+}
