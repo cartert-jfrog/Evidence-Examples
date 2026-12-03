@@ -1,0 +1,125 @@
+BUILD, TEST, EVIDENCE AND PUBLISH: COMMAND-LINE STEPS
+=====================================================
+Run from: examples/python-cli/
+These are the same steps build-and-attach.sh runs.
+
+
+0. SET VARIABLES
+----------------
+export JF_SERVER_ID="cartert.jfrog.io server"   # from: jf config show
+export EVD_KEY=/Users/cartert/.jfrog/keys/evidence-cartert.key
+export EVD_KEY_ALIAS=evd-key-cartert
+BUILD_NAME=wordstats-python-cli
+BUILD_NUMBER=$(date -u +%Y%m%d%H%M%S)
+REPO=example-project-generic-dev
+APP=dist/wordstats-1.0.0.pyz
+TARGET="$REPO/wordstats/$BUILD_NUMBER/"
+
+
+1. TEST
+-------
+python3 -I run_tests.py
+
+Writes test-results.json and test-results.md.
+Exits non-zero if a test fails, so stop here on failure.
+
+
+2. BUILD
+--------
+rm -rf dist build && mkdir -p dist build
+cp -R src/wordstats build/
+python3 -m zipapp build -m "wordstats:main" -p "/usr/bin/env python3" -o "$APP"
+echo "hello hello world" | python3 "$APP"     # smoke test of the built file
+
+
+3. UPLOAD TO ARTIFACTORY AND RECORD THE BUILD
+---------------------------------------------
+jf rt upload "$APP" "$TARGET" --flat=true --server-id "$JF_SERVER_ID" \
+  --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
+
+jf rt upload test-results.json "$TARGET" --flat=true --server-id "$JF_SERVER_ID" \
+  --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER"
+
+jf rt build-collect-env "$BUILD_NAME" "$BUILD_NUMBER"
+jf rt build-add-git "$BUILD_NAME" "$BUILD_NUMBER"          # optional
+jf rt build-publish "$BUILD_NAME" "$BUILD_NUMBER" --server-id "$JF_SERVER_ID"
+
+NOTE: --flat=true is required. Without it the local dist/ folder ends up in
+the Artifactory path and step 4 returns a 404.
+
+
+4. ATTACH TEST-RESULTS EVIDENCE
+-------------------------------
+On the artifact:
+
+jf evd create --server-id "$JF_SERVER_ID" \
+  --subject-repo-path "${TARGET}wordstats-1.0.0.pyz" \
+  --predicate test-results.json \
+  --predicate-type https://jfrog.com/evidence/testing-results/v1 \
+  --markdown test-results.md \
+  --key "$EVD_KEY" --key-alias "$EVD_KEY_ALIAS"
+
+On the build:
+
+jf evd create --server-id "$JF_SERVER_ID" \
+  --build-name "$BUILD_NAME" --build-number "$BUILD_NUMBER" \
+  --predicate test-results.json \
+  --predicate-type https://jfrog.com/evidence/testing-results/v1 \
+  --markdown test-results.md \
+  --key "$EVD_KEY" --key-alias "$EVD_KEY_ALIAS"
+
+
+5. VERIFY AND VIEW
+------------------
+jf rt search "$TARGET*" --server-id "$JF_SERVER_ID"     # confirm the files landed
+
+In the Artifactory UI:
+  Artifact: example-project-generic-dev > wordstats/<BUILD_NUMBER>/wordstats-1.0.0.pyz > Evidence tab
+  Build:    Builds > wordstats-python-cli > <BUILD_NUMBER> > Evidence
+
+Each record should show "verified" with the key alias evd-key-cartert.
+
+
+6. DECODE A DOWNLOADED EVIDENCE FILE
+------------------------------------
+A downloaded evidence file (for example build-signature-1796241068681-522a1980.json)
+is a DSSE envelope: JSON with a base64-encoded "payload", a "payloadType" and the
+"signatures". Decode the payload to read the evidence content.
+
+FILE=build-signature-1796241068681-522a1980.json
+
+# 6a. Show the raw file (looks opaque: base64 payload plus signature)
+cat "$FILE"
+
+# 6b. Show the envelope type
+jq -r .payloadType "$FILE"
+#   -> application/vnd.in-toto+json
+
+# 6c. Decode the payload (this is the evidence content)
+jq -r .payload "$FILE" | base64 -d | jq .
+
+# 6d. Show who signed it
+jq '.signatures[] | {keyid, sig: (.sig[0:40]+"...")}' "$FILE"
+
+Without jq (Python standard library only):
+
+python3 -c 'import json,base64,sys; d=json.load(open(sys.argv[1])); print(json.dumps(json.loads(base64.b64decode(d["payload"])), indent=2))' "$FILE"
+
+What the decoded payload contains (an in-toto statement):
+  _type          https://in-toto.io/Statement/v1
+  subject        what the evidence is about, with its sha256 digest
+  predicateType  the evidence type, e.g. https://jfrog.com/evidence/build-signature/v1
+  predicate      the content passed with --predicate (e.g. actor and date)
+  createdAt      when the evidence was created
+  createdBy      who created it
+
+NOTES:
+  - On older macOS the decode flag is: base64 -D
+  - Decoding shows the signer's key ID but does not prove the signature is valid.
+    Verifying needs the matching public key. The Artifactory UI shows the
+    "verified" status and the key alias (evd-key-cartert).
+
+
+ONE COMMAND FOR ALL OF IT
+-------------------------
+./build-and-attach.sh
